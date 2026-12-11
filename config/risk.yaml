@@ -1,0 +1,17 @@
+limits:
+  max_inventory: 100
+  max_order_qty: 10
+  max_open_orders: 4
+  default_order_qty: 1
+
+rate_limiter:
+  max_orders: 20
+  window_cycles: 100000   # 1 ms @ 100 MHz
+
+notional:
+  # |q| * mid <= E_max (ticks * lots); tune per asset
+  max_notional_ticks: 1000000
+
+kill_switch:
+  active_high: true
+  debounce_cycles: 1000000  # ~10 ms @ 100 MHz

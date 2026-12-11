@@ -1,0 +1,66 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+*.pt
+*.pth
+.ipynb_checkpoints/
+
+# C++ / build
+build/
+cmake-build-*/
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+compile_commands.json
+
+# Vivado / FPGA
+*.jou
+*.log
+*.str
+*.xpr
+*.hw/
+*.cache/
+*.runs/
+*.sim/
+*.ip_user_files/
+*.gen/
+*.srcs/
+vivado_pid*
+.Xil/
+*.bit
+*.bin
+*.ltx
+*.dcp
+*.rpt
+webtalk*
+
+# Verilator
+obj_dir/
+*.vcd
+*.fst
+
+# Data (keep structure, ignore payloads)
+data/raw/**
+!data/raw/.gitkeep
+data/processed/**
+!data/processed/.gitkeep
+!data/test/.gitkeep
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+# Results artifacts
+results/**/*.csv
+results/**/*.png
+results/**/*.html
+!results/**/.gitkeep

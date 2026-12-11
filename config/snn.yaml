@@ -1,0 +1,45 @@
+architecture:
+  num_inputs: 16
+  hidden1: 32
+  hidden2: 16
+  num_actions: 5
+  # HOLD=0, BUY=1, SELL=2, CANCEL=3, MODIFY=4
+
+lif:
+  beta1: 0.75      # 1 - 2^-2
+  beta2: 0.9375    # 1 - 2^-4
+  beta_out: 0.75
+  leak_shift1: 2
+  leak_shift2: 4
+  leak_shift_out: 2
+  v_th: 1.0
+  reset: zero
+  refrac_cycles: 2
+
+quantization:
+  format: Q4.12
+  width: 16
+  frac_bits: 12
+  v_th_hw: 4096    # 1.0 * 2^12
+
+encoding:
+  thresholds:
+    obi: 0.3
+    ofi: 0.5
+    spread_tight: 0.25
+    dmid: 0.2
+    inv_warn: 0.5
+    inv_max: 0.85
+
+wta:
+  margin_q412: 512   # 0.125 in Q4.12
+  cooldown_cycles: 64
+  priority: [CANCEL, HOLD, SELL, BUY, MODIFY]
+
+training:
+  batch_size: 64
+  lr: 1.0e-3
+  epochs_stage_a: 50
+  sequence_length: 128
+  surrogate: atan
+  surrogate_alpha: 2.0

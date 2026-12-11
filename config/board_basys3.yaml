@@ -1,0 +1,33 @@
+# Digilent Basys 3 — Artix-7 XC7A35T-1CPG236C
+board:
+  name: basys3
+  part: xc7a35tcpg236-1
+  vendor: digilent
+
+clock:
+  sys_clk_mhz: 100
+  pin: W5
+
+interfaces:
+  primary: uart          # Basys3 has no Ethernet PHY
+  uart:
+    baud: 3000000        # Phase 1 bring-up; drop to 921600 if unstable
+    fallback_baud: 921600
+    rx_pin: B18
+    tx_pin: A18
+
+io:
+  kill_switch_sw: 15     # SW15 = hardware kill
+  trading_enable_sw: 14  # SW14 = software trading enable
+  led_map:
+    heartbeat: 0
+    kill_active: 1
+    long_pos: 2
+    short_pos: 3
+    order_tx: 4
+
+resources:
+  target_luts: 20800
+  target_ffs: 41600
+  target_bram_tiles: 50
+  target_dsp: 90

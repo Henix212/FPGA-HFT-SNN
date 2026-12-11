@@ -1,0 +1,27 @@
+# Fixed 24-byte little-endian laboratory protocol
+packet_size: 24
+
+market_data:
+  magic: 0x4D44   # "MD"
+  types:
+    ADD: 0x01
+    MODIFY: 0x02
+    CANCEL: 0x03
+    TRADE: 0x04
+    EXEC_REPORT: 0x05
+  side:
+    BID: 0x01
+    ASK: 0x02
+
+order:
+  magic: 0x4F52   # "OR"
+  actions:
+    BUY: 0x01
+    SELL: 0x02
+    CANCEL: 0x03
+    MODIFY: 0x04
+  order_types:
+    LIMIT: 0x01
+    IOC: 0x02
+
+checksum: xor_bytes_0_to_22

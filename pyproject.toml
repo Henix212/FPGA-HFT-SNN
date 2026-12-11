@@ -1,0 +1,29 @@
+[project]
+name = "fpga-hft-snn"
+version = "0.1.0"
+description = "Autonomous FPGA trading system powered by a Spiking Neural Network (Basys3 lab prototype)"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "torch>=2.1",
+    "snntorch>=0.7",
+    "pyyaml>=6.0",
+    "matplotlib>=3.7",
+    "plotly>=5.18",
+    "tqdm>=4.66",
+    "pyserial>=3.5",
+    "jupyter>=1.0",
+    "pytest>=7.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=7.4",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["software"]

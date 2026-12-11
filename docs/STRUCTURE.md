@@ -49,5 +49,8 @@ Target board: Digilent Basys 3 (`xc7a35tcpg236-1`) — UART bring-up (no Etherne
 - `risk.yaml`
 - `protocol.yaml`
 
+### Capture data (prérequis)
+See `docs/CAPTURE_LOB_TRADES.md` — session jointe Binance depth + trades **avant** LOB replay / SNN.
+
 ### Roadmap phases
 See `plan.md` §10 (Phase 1 → 10).

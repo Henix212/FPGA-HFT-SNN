@@ -32,8 +32,8 @@ Target board: Digilent Basys 3 (`xc7a35tcpg236-1`) — UART bring-up (no Etherne
 ### software/
 - `data/` — downloaders / parsers
 - `market_replay/`
-- `exchange_simulator/` — C++
-- `matching_engine/` — C++
+- `exchange_simulator/` — Rust (UART/UDP ↔ board)
+- `matching_engine/` — Rust
 - `lob/`
 - `features/`
 - `snn/`

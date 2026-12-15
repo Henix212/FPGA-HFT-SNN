@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/lob",
+    "crates/barter_eval",
     "data/binance_capture",
     "data/binance_validate",
     "data/binance_process",

@@ -9,8 +9,9 @@ Autonomous FPGA trading engine driven by a **spiking neural network** (SNN). Lab
 | [docs/CAPTURE_LOB_TRADES.md](./docs/CAPTURE_LOB_TRADES.md) | Binance L2 + trades capture |
 | [docs/SNN_SPIKE_ENCODING.md](./docs/SNN_SPIKE_ENCODING.md) | 16-channel spike encoding |
 | [docs/SNN_LABELS_AND_TRAINING.md](./docs/SNN_LABELS_AND_TRAINING.md) | Labels + Stage A training |
+| [docs/BARTER_EVAL.md](./docs/BARTER_EVAL.md) | barter-rs policy PnL evaluation |
 
-**Stack:** Rust for capture / LOB / (later) exchange sim · Python (`uv`) for SNN research · SystemVerilog on Basys 3.
+**Stack:** Rust for capture / LOB / (later) lab UART sim · **[barter-rs](https://github.com/barter-rs/barter-rs)** for event-driven policy backtest · Python (`uv`) for SNN research · SystemVerilog on Basys 3.
 
 ---
 

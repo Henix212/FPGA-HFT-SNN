@@ -802,9 +802,29 @@ All debugging interfaces tap read-only copies of internal registers so they add 
 
 ## 6. PC–FPGA Communication and Exchange Simulator
 
-### 6.1 C++ Exchange & Matching Engine Simulator
-The PC hosts a multi-threaded C++17 simulator (`software/exchange_simulator/`) comprising three decoupled components:
-1. **Market Replay Feeder:** Reads binary-encoded historical L2/L3 ticks and transmits UDP datagrams (or UART frames) to the FPGA at configurable replay rates (from 100 msg/s for visual inspection up to >500,000 msg/s for throughput stress testing).
+The PC side has **two complementary tracks**:
+
+| Track | Role | Stack |
+| :--- | :--- | :--- |
+| **A – Policy evaluation** | Event-driven backtest / paper of the SNN (or baseline) policy with fees, fills, risk, PnL metrics | **[barter-rs](https://github.com/barter-rs/barter-rs)** (`barter`, `barter-data`, `barter-execution`) |
+| **B – Lab FPGA loop** | Bit-exact 24 B MD/OR/EXEC over UART (Basys 3), queue-aware matching, HIL | Rust `matching_engine` + `exchange_simulator` (lab protocol) |
+
+Track A answers “does the policy make money under realistic costs?”. Track B answers “does the FPGA stay bit-aligned and closed-loop with the board?”. They must not be conflated: barter-rs does **not** replace the UART lab protocol or RTL verification.
+
+### 6.0 Policy Evaluation with barter-rs (Track A)
+
+After Stage A (or later) checkpoints exist:
+
+1. Wrap the trained policy as a barter `AlgoStrategy` (actions `HOLD`/`BUY`/`SELL`/`CANCEL`/`MODIFY` mapped to cancel/open intents).
+2. Mirror lab risk limits via a barter `RiskManager` aligned with `config/risk.yaml` (inventory caps, rate limits, kill semantics where applicable).
+3. Feed historical market events from project captures (processed ticks / replay) or `barter-data` streams; use mock execution for offline backtests.
+4. Export summaries (PnL, Sharpe/Sortino, drawdown, fill stats) under `results/backtests/`.
+
+Integration lives under `software/crates/barter_eval/` (workspace member): thin adapters only—do not fork barter into the FPGA path.
+
+### 6.1 Lab Exchange & Matching Engine Simulator (Track B)
+The PC hosts a multi-threaded lab simulator (`software/exchange_simulator/`, Rust preferred over the historical C++ sketch) comprising three decoupled components:
+1. **Market Replay Feeder:** Reads binary-encoded historical L2/L3 ticks and transmits UART frames (Basys 3) or UDP datagrams at configurable replay rates (from 100 msg/s for visual inspection up to stress rates for throughput testing).
 2. **Simulated Matching Engine:** Maintains the live reference order book. When an order packet arrives from the FPGA:
    * *Aggressive Orders (Buy Price $\ge$ Best Ask or Sell Price $\le$ Best Bid):* Filled immediately against available book liquidity, modeling partial fills and multi-level slippage if order size exceeds Top-of-Book volume.
    * *Passive Limit Orders (Buy Price $<$ Best Ask or Sell Price $>$ Best Bid):* Inserted into a simulated FIFO queue at that price level. Subsequent historical trades at or through that price decrement the queue ahead of the FPGA's order before generating a fill.
@@ -892,6 +912,7 @@ Reported directly from Vivado/Quartus utilization and timing reports:
 * **Power Efficiency:** Estimated dynamic + static on-chip power (mW) and energy per processed market tick ($\text{nJ/tick} = P_{\text{dynamic}} \times L_{\text{internal}}$).
 
 ### 9.2 Quantitative Trading Metrics (Simulated Replay)
+Primary offline vehicle: **barter-rs** backtests (`docs/BARTER_EVAL.md`). Lab UART HIL remains the hardware closed-loop check (§6.1).  
 Evaluated strictly out-of-sample with realistic transaction fees, latency penalties, and queue modeling:
 * **Profitability:** Gross PnL, Net PnL (after fees/rebates), and Profit Factor ($\sum \text{Gross Wins} / |\sum \text{Gross Losses}|$).
 * **Risk-Adjusted Return:** Annualized/intraday Sharpe Ratio, Sortino Ratio, and Maximum Intraday Drawdown (MDD).
@@ -904,8 +925,9 @@ Evaluated strictly out-of-sample with realistic transaction fees, latency penalt
 
 | Phase | Title | Objectives & Implementation | Deliverables & Verification Criteria |
 | :--- | :--- | :--- | :--- |
-| **1** | **PC Market Replay & Matching Engine** | Build Python LOB reconstructor and C++ exchange simulator with fee/slippage accounting. | Working C++ simulator capable of replaying L2 data over UDP/UART and logging PnL. |
-| **2** | **SNN Software Model & Quantization** | Train `16->32->16->5` LIF SNN in `snnTorch`; quantize weights to `Q4.12` `.mem` files. | Trained model outperforming random/baseline policy in Python backtest; exported `.mem` files. |
+| **1** | **PC Market Replay & Matching Engine** | Rust LOB + capture/process; lab matching engine + UART exchange sim (Track B). Optionally scaffold `barter_eval` adapters (Track A). | Replay L2 over UART/UDP with EXEC reports; session validate clean. |
+| **2** | **SNN Software Model & Quantization** | Train `16->32->16->5` LIF SNN in `snnTorch`; quantize weights to `Q4.12` `.mem` files. | Checkpoint beats baselines; **barter-rs** (or equivalent) PnL backtest on held-out session; exported `.mem` files. |
+| **2b** | **barter-rs Policy Evaluation** | `AlgoStrategy` + `RiskManager` wrapping SNN (or oracle baseline); historical feed from project ticks; mock execution. | Reproducible `results/backtests/` report (net PnL, Sharpe, MDD, fill stats) on ≥1 clean multi-hour session. |
 | **3** | **Single Hardware LIF Neuron** | Implement `lif_neuron.sv` with shift-based leakage and hard reset. | SystemVerilog testbench passing bit-exact comparison against Python single-neuron trace. |
 | **4** | **Multi-Neuron SNN Core** | Build `synapse_array.sv` and `snn_core.sv` loading `.mem` weights. | Full 3-layer RTL SNN matching Python golden spike outputs across 10,000 test ticks. |
 | **5** | **FPGA LOB & Feature Extractor** | Implement `packet_parser.sv`, `lob_tracker.sv`, `feature_extractor.sv`, and `spike_encoder.sv`. | Verified OBI, OFI, spread, and spike generation against Python feature pipeline. |
@@ -927,16 +949,17 @@ autonomous-fpga-trader/
 ├── software/
 │   ├── data/                      # Raw market data downloaders (Binance Vision / LOBSTER parsers)
 │   ├── market_replay/             # High-precision historical event timestamp scheduler
-│   ├── exchange_simulator/        # C++ UDP/UART network server & session manager
-│   ├── matching_engine/           # C++ price-time priority matching & queue position simulator
-│   ├── lob/                       # Reference Python/C++ L2/L3 order book reconstruction
-│   ├── features/                  # Fixed-point-aligned microstructure feature extractors
-│   ├── snn/                       # snnTorch LIF network definitions & surrogate gradient modules
-│   ├── training/                  # Supervised distillation & RL fine-tuning training scripts
-│   ├── backtesting/               # Event-driven Python strategy backtester & fee models
+│   ├── crates/
+│   │   ├── lob/                   # Rust L2 book
+│   │   ├── barter_eval/           # barter-rs adapters: AlgoStrategy / RiskManager / backtest runners
+│   │   ├── matching_engine/       # Lab price-time matching & queue simulator (UART path)
+│   │   └── …                      # protocol, replay, …
+│   ├── data/                      # binance_capture / validate / process
+│   ├── exchange_simulator/        # UART/UDP session manager ↔ FPGA (lab Track B)
+│   ├── snn/                       # snnTorch LIF, encode, labels, Stage A train
 │   ├── model_export/              # Q4.12 weight quantizer & Verilog .mem generator
-│   ├── communication/             # Python/C++ binary packet serialization & checksum helpers
-│   └── visualization/             # Spike raster plots, membrane traces, and PnL dashboards
+│   ├── communication/             # 24 B lab packet encode/decode helpers
+│   └── visualization/             # Spike rasters, membrane traces, PnL dashboards
 │
 ├── hardware/
 │   ├── rtl/                       # Synthesizable SystemVerilog source modules (.sv)

@@ -68,7 +68,7 @@ Thresholds in yaml apply to **normalized** features in [-1, 1] (spread is specia
 
 Freeze scales in `config/snn.yaml` for a given training dataset; recalculate when the corpus changes.
 
-Default thresholds: `obi=0.3`, `ofi=0.5`, `dmid=0.2`. On thin books OBI channels fire often; that is expected for V1.
+Default thresholds: `obi=0.7`, `ofi=0.5`, `dmid=0.2`. Scales `ofi_scale` / `dmid_scale` are frozen per training corpus in `config/snn.yaml`.
 
 ---
 

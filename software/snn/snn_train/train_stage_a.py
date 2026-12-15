@@ -1,10 +1,11 @@
-"""Stage A supervised imitation training (CE on final V_out)."""
+"""Stage A supervised imitation training (CE on pooled V_out)."""
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 
+import numpy as np
 import torch
 import torch.nn as nn
 import yaml
@@ -22,22 +23,54 @@ def _macro_f1(y_true, y_pred, labels=(0, 1, 2)):
     return sum(scores) / len(scores)
 
 
-def _evaluate(model, loader, device, loss_fn):
+def _pool_logits(mem: torch.Tensor, pool: str) -> torch.Tensor:
+    """mem: [T, B, C] → logits [B, C]."""
+    if pool == "last":
+        return mem[-1]
+    if pool == "mean":
+        return mem.mean(dim=0)
+    if pool == "sum":
+        return mem.sum(dim=0)
+    raise ValueError(f"unknown training.loss_pool={pool!r} (use mean|last|sum)")
+
+
+def _class_weights(cfg: dict, labels_path: str, device: torch.device) -> torch.Tensor:
+    """Yaml weights if set; else inverse-frequency on {0,1,2} from labels.npz."""
+    tw = cfg.get("training", {}).get("class_weights")
+    n_actions = int(cfg["architecture"]["num_actions"])
+    if tw is not None:
+        w = torch.tensor([float(x) for x in tw], dtype=torch.float32, device=device)
+        if w.numel() != n_actions:
+            raise ValueError(f"class_weights len {w.numel()} != num_actions {n_actions}")
+        return w
+
+    z = np.load(labels_path)
+    lab = z["labels"][z["valid"].astype(bool)]
+    counts = np.bincount(lab.astype(np.int64), minlength=3).astype(np.float64)
+    active = max(int((counts > 0).sum()), 1)
+    total = float(counts.sum())
+    w = np.zeros(n_actions, dtype=np.float64)
+    for c in range(3):
+        w[c] = total / (active * counts[c]) if counts[c] > 0 else 0.0
+    return torch.tensor(w, dtype=torch.float32, device=device)
+
+
+def _evaluate(model, loader, device, loss_fn, pool: str):
     model.eval()
     total_loss = 0.0
     n = 0
     ys, preds = [], []
     with torch.no_grad():
         for x, y in loader:
-            # x: [B, T, C] → [T, B, C]
             x = x.transpose(0, 1).to(device)
             y = y.to(device)
             _spk, mem = model(x)
-            logits = mem[-1]  # [B, 5]
+            logits = _pool_logits(mem, pool)
+            # Predictions only among active trading classes 0..2
+            pred = logits[:, :3].argmax(dim=1)
             loss = loss_fn(logits, y)
             total_loss += loss.item() * y.size(0)
             n += y.size(0)
-            pred = logits.argmax(dim=1)
             ys.append(y.cpu())
             preds.append(pred.cpu())
     y_all = torch.cat(ys)
@@ -81,16 +114,20 @@ def main(argv=None):
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = HardwareAlignedTradingSNN(cfg).to(device)
-    loss_fn = nn.CrossEntropyLoss()
+    pool = str(cfg.get("training", {}).get("loss_pool", "mean"))
+    weights = _class_weights(cfg, args.labels, device)
+    loss_fn = nn.CrossEntropyLoss(weight=weights)
+    print(f"loss_pool={pool} class_weights={weights.tolist()}")
 
     if args.dry_run:
         x, y = next(iter(train_loader))
         x_t = x.transpose(0, 1).to(device)
         spk, mem = model(x_t)
+        logits = _pool_logits(mem, pool)
         print(
             f"forward ok spikes_in={tuple(x.shape)} "
             f"spk_out={tuple(spk.shape)} mem_out={tuple(mem.shape)} "
-            f"labels={tuple(y.shape)} device={device}"
+            f"logits={tuple(logits.shape)} labels={tuple(y.shape)} device={device}"
         )
         return
 
@@ -110,14 +147,14 @@ def main(argv=None):
             y = y.to(device)
             opt.zero_grad(set_to_none=True)
             _spk, mem = model(x)
-            loss = loss_fn(mem[-1], y)
+            loss = loss_fn(_pool_logits(mem, pool), y)
             loss.backward()
             opt.step()
             total_loss += loss.item() * y.size(0)
             n += y.size(0)
 
         train_loss = total_loss / max(n, 1)
-        val_loss, val_acc, val_f1 = _evaluate(model, val_loader, device, loss_fn)
+        val_loss, val_acc, val_f1 = _evaluate(model, val_loader, device, loss_fn, pool)
         print(
             f"epoch {epoch:03d} train_loss={train_loss:.4f} "
             f"val_loss={val_loss:.4f} val_acc={val_acc:.3f} val_f1={val_f1:.3f}"
@@ -130,6 +167,7 @@ def main(argv=None):
             "val_loss": val_loss,
             "val_acc": val_acc,
             "val_f1": val_f1,
+            "loss_pool": pool,
         }
         torch.save(ckpt, out / "stage_a_last.pt")
         if val_loss < best_val:
@@ -142,7 +180,7 @@ def main(argv=None):
                 print(f"early stop at epoch {epoch}")
                 break
 
-    test_loss, test_acc, test_f1 = _evaluate(model, test_loader, device, loss_fn)
+    test_loss, test_acc, test_f1 = _evaluate(model, test_loader, device, loss_fn, pool)
     print(f"test_loss={test_loss:.4f} test_acc={test_acc:.3f} test_f1={test_f1:.3f}")
 
 

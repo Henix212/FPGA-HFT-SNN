@@ -13,12 +13,14 @@ Authoritative design notes: `plan.md`. Capture prerequisite: `docs/CAPTURE_LOB_T
 | Path | Role |
 |---|---|
 | `crates/lob/` | L2 book (snapshot + depth) |
+| `crates/barter_eval/` | barter-rs policy PnL adapters (scaffold; phase 2b) |
 | `data/binance_capture/` | Live Binance depth + aggTrade recorder |
 | `data/binance_validate/` | Session integrity checks |
 | `data/binance_process/` | Raw session → `data/processed/.../ticks.jsonl` |
 
 Tests live under each crate’s `tests/` (not inline `#[cfg(test)]` in hot modules).  
-Later: `matching_engine`, `exchange_simulator`, protocol crate, MD mapper.
+Later: `matching_engine`, `exchange_simulator`, protocol crate, MD mapper.  
+See `docs/BARTER_EVAL.md` and `plan.md` §6.0 — barter does **not** replace the UART lab simulator.
 
 ### Python SNN (`software/snn/`, `PYTHONPATH=software/snn`)
 
@@ -80,6 +82,7 @@ Spike encoder / SNN core on FPGA should stay bit-aligned with `docs/SNN_SPIKE_EN
 | `CAPTURE_LOB_TRADES.md` | Joint Binance L2 + trades capture |
 | `SNN_SPIKE_ENCODING.md` | 16 spike channels V1 |
 | `SNN_LABELS_AND_TRAINING.md` | Labels, dataset, Stage A train |
+| `BARTER_EVAL.md` | barter-rs policy backtest / paper eval |
 | `STRUCTURE.md` | This map |
 
 ---

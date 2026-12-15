@@ -70,7 +70,7 @@ Implemented in `software/snn/snn_data/dataset.py`.
 - Linear layers **without bias**, LIF `reset=zero`, β from yaml (`0.75` / `0.9375` / `0.75`)
 - Surrogate: `atan` (`training.surrogate_alpha`)
 - Forward input shape: `[T, B, 16]` (the train loop transposes DataLoader `[B, T, 16]`)
-- Stage A loss: **cross-entropy on the last-step membrane** `mem[-1]` (dense proxy before threshold)
+- Stage A loss: **cross-entropy** on pooled output membrane (`training.loss_pool: mean` by default), with optional `class_weights` for HOLD/BUY/SELL
 
 Checkpoints land under `models/checkpoints/` (gitignored payloads; folders kept):
 
@@ -108,3 +108,5 @@ After a Stage A model that beats naive baselines on held-out data:
 3. Dump golden spike/action vectors for Verilator co-sim
 
 Short smoke captures are enough to validate the software path; train a production-like policy on longer joint depth+trade sessions (`docs/CAPTURE_LOB_TRADES.md`).
+
+After a solid Stage A checkpoint, evaluate **trading PnL** (not only classification accuracy) with **barter-rs** — see `docs/BARTER_EVAL.md` and `plan.md` §6.0 / phase 2b.

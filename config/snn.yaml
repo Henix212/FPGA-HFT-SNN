@@ -43,16 +43,16 @@ encoding:
     - SPK_INV_SHORT_WARN   # 14  (always 0 in V1)
     - SPK_INV_EXTREME      # 15  (always 0 in V1)
   thresholds:
-    obi: 0.3
+    obi: 0.7              # raised: 0.3 fired ~84% on thin books
     ofi: 0.5
     dmid: 0.2
     spread_ticks_max: 1000000   # 1 price tick; V1 replaces unused spread_tight float
     inv_warn: 0.5
     inv_max: 0.85
   normalization:
-    # From session_20261215_084943 P99; freeze per training dataset
-    ofi_scale: 864543000.0
-    dmid_scale: 402000000.0
+    # P99 |ofi| / |delta_mid| on session_20261215_102246
+    ofi_scale: 673349000.0
+    dmid_scale: 345000000.0
     inventory_enabled: false
 
 labels:
@@ -78,3 +78,8 @@ training:
   train_frac: 0.70
   val_frac: 0.15
   test_frac: 0.15
+  # CE on temporal mean of output membrane (more stable than last step only)
+  loss_pool: mean
+  # Inverse-frequency weights for HOLD/BUY/SELL; unused actions zeroed
+  class_weights: [0.8887, 1.0811, 1.0529, 0.0, 0.0]
+

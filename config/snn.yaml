@@ -23,13 +23,45 @@ quantization:
   v_th_hw: 4096    # 1.0 * 2^12
 
 encoding:
+  version: 1
+  # Index order is HW/SW contract — see docs/SNN_SPIKE_ENCODING.md
+  channels:
+    - SPK_BID_ADD          # 0
+    - SPK_BID_CANCEL       # 1
+    - SPK_ASK_ADD          # 2
+    - SPK_ASK_CANCEL       # 3
+    - SPK_TRADE_BUY        # 4
+    - SPK_TRADE_SELL       # 5
+    - SPK_OBI_POS          # 6
+    - SPK_OBI_NEG          # 7
+    - SPK_OFI_POS          # 8
+    - SPK_OFI_NEG          # 9
+    - SPK_SPREAD_TIGHT     # 10
+    - SPK_DMID_POS         # 11
+    - SPK_DMID_NEG         # 12
+    - SPK_INV_LONG_WARN    # 13  (always 0 in V1)
+    - SPK_INV_SHORT_WARN   # 14  (always 0 in V1)
+    - SPK_INV_EXTREME      # 15  (always 0 in V1)
   thresholds:
     obi: 0.3
     ofi: 0.5
-    spread_tight: 0.25
     dmid: 0.2
+    spread_ticks_max: 1000000   # 1 price tick; V1 replaces unused spread_tight float
     inv_warn: 0.5
     inv_max: 0.85
+  normalization:
+    # From session_20261215_084943 P99; freeze per training dataset
+    ofi_scale: 864543000.0
+    dmid_scale: 402000000.0
+    inventory_enabled: false
+
+labels:
+  version: 1
+  horizon: 32
+  kappa: 1.0
+  # V1 emits only HOLD/BUY/SELL; CANCEL/MODIFY reserved
+  classes_active: [0, 1, 2]
+  drop_tail: true
 
 wta:
   margin_q412: 512   # 0.125 in Q4.12
@@ -43,3 +75,6 @@ training:
   sequence_length: 128
   surrogate: atan
   surrogate_alpha: 2.0
+  train_frac: 0.70
+  val_frac: 0.15
+  test_frac: 0.15

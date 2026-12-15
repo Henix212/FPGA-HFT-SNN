@@ -7,11 +7,18 @@ venv/
 .env
 *.pt
 *.pth
+*.npz
 .ipynb_checkpoints/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
 
-# C++ / build
+# C++ / Rust build
 build/
 cmake-build-*/
+**/target/
 *.o
 *.a
 *.so
@@ -51,6 +58,20 @@ data/raw/**
 data/processed/**
 !data/processed/.gitkeep
 !data/test/.gitkeep
+
+# Trained / exported weights (keep folder placeholders)
+models/checkpoints/**
+!models/checkpoints/.gitkeep
+models/quantized/**
+!models/quantized/.gitkeep
+models/exported/**
+!models/exported/.gitkeep
+
+# Runtime logs / ad-hoc artifacts
+logs/**
+!logs/.gitkeep
+!logs/**/.gitkeep
+artifacts/
 
 # OS / IDE
 .DS_Store

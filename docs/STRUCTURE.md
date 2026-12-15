@@ -1,64 +1,91 @@
-# Repository map (from plan.md §11)
+# Repository layout
 
-Target board: Digilent Basys 3 (`xc7a35tcpg236-1`) — UART bring-up (no Ethernet PHY).
+Lab target: Digilent **Basys 3** (`xc7a35tcpg236-1`), UART first (no Ethernet PHY on this board).
 
-## Expected modules (empty — you implement)
+Authoritative design notes: `plan.md`. Capture prerequisite: `docs/CAPTURE_LOB_TRADES.md`.
 
-### hardware/rtl/
-- `pkg_trading.sv`
-- `top.sv`
-- `uart_rx.sv` / `uart_tx.sv`
-- `market_data_rx.sv`
-- `packet_parser.sv`
-- `lob_tracker.sv`
-- `feature_extractor.sv`
-- `spike_encoder.sv`
-- `snn_core.sv`
-- `lif_neuron.sv`
-- `synapse_array.sv`
-- `inventory_tracker.sv`
-- `risk_controller.sv`
-- `order_manager.sv`
-- `order_tx.sv`
-- `kill_switch.sv`
+---
 
-### hardware/
-- `testbench/` — SV + Verilator benches
-- `constraints/` — Basys3 `.xdc`
-- `simulation/` — Makefiles / Tcl
-- `synthesis/` — Vivado non-project Tcl
-- `ip/` — Clocking Wizard, FIFOs, …
+## software/
 
-### software/
-- `data/` — downloaders / parsers
-- `market_replay/`
-- `exchange_simulator/` — Rust (UART/UDP ↔ board)
-- `matching_engine/` — Rust
-- `lob/`
-- `features/`
-- `snn/`
-- `training/`
-- `backtesting/`
-- `model_export/` — Q4.12 → `.mem`
-- `communication/` — 24 B protocol helpers
-- `visualization/`
+### Rust (`software/Cargo.toml` workspace)
 
-### config/
-- `board_basys3.yaml`
-- `snn.yaml`
-- `risk.yaml`
-- `protocol.yaml`
+| Path | Role |
+|---|---|
+| `crates/lob/` | L2 book (snapshot + depth) |
+| `data/binance_capture/` | Live Binance depth + aggTrade recorder |
+| `data/binance_validate/` | Session integrity checks |
+| `data/binance_process/` | Raw session → `data/processed/.../ticks.jsonl` |
 
-### Capture data (prérequis)
-See `docs/CAPTURE_LOB_TRADES.md` — session jointe Binance depth + trades **avant** LOB replay / SNN.
+Tests live under each crate’s `tests/` (not inline `#[cfg(test)]` in hot modules).  
+Later: `matching_engine`, `exchange_simulator`, protocol crate, MD mapper.
 
-### Cursor skills (dev)
-Under `.cursor/skills/`:
-- `fpga-hft-workflow` — ordre de build, capture-first
-- `rust-hft-perf` — hot path rapide
-- `rust-hft-robust` — invariants + tests
-- `lab-protocol-24b` — paquets 24 B
-- `git-no-coauthor` — commits sans Co-authored-by
+### Python SNN (`software/snn/`, `PYTHONPATH=software/snn`)
 
-### Roadmap phases
-See `plan.md` §10 (Phase 1 → 10).
+| Package | Role |
+|---|---|
+| `snn_encode/` | `ticks.jsonl` → `spikes.npz` |
+| `snn_labels/` | Oracle labels → `labels.npz` |
+| `snn_data/` | Windows + temporal split + DataLoaders |
+| `snn_model/` | snnTorch `HardwareAlignedTradingSNN` |
+| `snn_train/` | Stage A training → `models/checkpoints/` |
+| `tests/` | Unit tests for encode / labels / dataset / model |
+
+Deps: root `pyproject.toml` + `uv sync`.
+
+---
+
+## hardware/
+
+RTL stubs and Vivado flow under `hardware/` (`rtl/`, `constraints/`, `testbench/`, `simulation/`, `synthesis/`, `ip/`).  
+Spike encoder / SNN core on FPGA should stay bit-aligned with `docs/SNN_SPIKE_ENCODING.md` and `config/snn.yaml`.
+
+---
+
+## config/
+
+| File | Role |
+|---|---|
+| `snn.yaml` | Topology, LIF, encoding channels, labels, training |
+| `protocol.yaml` | 24-byte lab MD/OR framing |
+| `board_basys3.yaml` | Board pin / clock notes |
+| `risk.yaml` | Risk limits |
+
+---
+
+## models/
+
+| Path | Role |
+|---|---|
+| `checkpoints/` | PyTorch `.pt` (gitignored) |
+| `quantized/` | Fixed-point artifacts |
+| `exported/` | `.mem` weight files for synthesis |
+
+---
+
+## data/
+
+| Path | Role |
+|---|---|
+| `raw/` | Capture sessions (gitignored payloads) |
+| `processed/` | `ticks.jsonl`, `spikes.npz`, `labels.npz` (gitignored payloads) |
+| `test/` | Golden vectors for RTL |
+
+---
+
+## docs/
+
+| Doc | Topic |
+|---|---|
+| `CAPTURE_LOB_TRADES.md` | Joint Binance L2 + trades capture |
+| `SNN_SPIKE_ENCODING.md` | 16 spike channels V1 |
+| `SNN_LABELS_AND_TRAINING.md` | Labels, dataset, Stage A train |
+| `STRUCTURE.md` | This map |
+
+---
+
+## results / logs / scripts
+
+- `results/` — backtests, PnR, benchmarks (large outputs gitignored)
+- `logs/` — runtime capture logs (gitignored)
+- `scripts/` — automation helpers

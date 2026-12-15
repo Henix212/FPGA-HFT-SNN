@@ -1,43 +1,83 @@
 # FPGA-HFT-SNN
 
-Autonomous FPGA trading engine (SNN) — lab target: **Basys 3** + UART.
+Autonomous FPGA trading engine driven by a **spiking neural network** (SNN). Lab target: Digilent **Basys 3** over UART.
 
-Spec: [plan.md](./plan.md) · layout: [docs/STRUCTURE.md](./docs/STRUCTURE.md) · capture: [docs/CAPTURE_LOB_TRADES.md](./docs/CAPTURE_LOB_TRADES.md)
+| Doc | Content |
+|---|---|
+| [plan.md](./plan.md) | Full architecture and phases |
+| [docs/STRUCTURE.md](./docs/STRUCTURE.md) | Repository map |
+| [docs/CAPTURE_LOB_TRADES.md](./docs/CAPTURE_LOB_TRADES.md) | Binance L2 + trades capture |
+| [docs/SNN_SPIKE_ENCODING.md](./docs/SNN_SPIKE_ENCODING.md) | 16-channel spike encoding |
+| [docs/SNN_LABELS_AND_TRAINING.md](./docs/SNN_LABELS_AND_TRAINING.md) | Labels + Stage A training |
 
-Agent skills (perf + robustesse): `.cursor/skills/`
+**Stack:** Rust for capture / LOB / (later) exchange sim · Python (`uv`) for SNN research · SystemVerilog on Basys 3.
 
-**PC stack:** Python (`uv`) for research / SNN training · **Rust** for exchange simulator, matching engine, and UART/UDP link to the board.
+---
 
-## Setup (PC)
+## Setup
 
 ```bash
 uv sync
 source .venv/bin/activate   # Windows: .\.venv\Scripts\Activate.ps1
+
+rustup default stable
+cargo build --manifest-path software/Cargo.toml
 ```
 
-Rust toolchain (Phase 1 sim / link):
+---
+
+## Data path (Rust)
+
+1. Capture a joint depth + aggTrade session (`software/data/binance_capture`).
+2. Validate (`binance_validate`), then process to `ticks.jsonl` (`binance_process`).
+3. Details and acceptance criteria: `docs/CAPTURE_LOB_TRADES.md`.
+
+Raw and processed payloads are gitignored; only folder placeholders are tracked.
+
+---
+
+## SNN path (Python)
 
 ```bash
-rustup default stable
-# crates live under software/exchange_simulator/ and software/matching_engine/
-cargo build --manifest-path software/exchange_simulator/Cargo.toml
+# Encode ticks → spikes
+PYTHONPATH=software/snn uv run python -m snn_encode.encode \
+  --ticks data/processed/binance/btcusdt/<session>/ticks.jsonl \
+  --config config/snn.yaml \
+  --out data/processed/binance/btcusdt/<session>/spikes.npz
+
+# Oracle labels
+PYTHONPATH=software/snn uv run python -m snn_labels.labels \
+  --ticks data/processed/binance/btcusdt/<session>/ticks.jsonl \
+  --config config/snn.yaml \
+  --out data/processed/binance/btcusdt/<session>/labels.npz
+
+# Train Stage A (checkpoints → models/checkpoints/)
+PYTHONPATH=software/snn uv run python -m snn_train.train_stage_a \
+  --spikes data/processed/binance/btcusdt/<session>/spikes.npz \
+  --labels data/processed/binance/btcusdt/<session>/labels.npz \
+  --config config/snn.yaml
+
+PYTHONPATH=software/snn uv run pytest software/snn/tests -q
 ```
 
-## Monday (Basys3 + Vivado)
+Config: `config/snn.yaml`. Model: 16→32→16→5 LIF, CE on output membrane.
 
-1. Implement RTL under `hardware/rtl/` (order in `plan.md` §10).
-2. Add Basys3 pins in `hardware/constraints/`.
-3. Train / export weights → `models/exported/*.mem`.
-4. Rust exchange sim in `software/exchange_simulator/` (UART ↔ board).
+---
 
 ## Layout
 
 ```
-software/   PC research (Python), training, Rust sim / matching / link
+software/   Rust workspace + Python SNN packages
 hardware/   SystemVerilog, constraints, synth
 config/     board / SNN / risk / protocol
-models/     checkpoints + .mem
-data/       raw / processed / golden vectors
-results/    backtests + PnR reports
-scripts/    automation
+models/     checkpoints · quantized · exported .mem
+data/       raw / processed / golden (payloads local)
+results/    backtests + hardware reports
+docs/       capture + SNN + structure
 ```
+
+---
+
+## FPGA (Basys 3)
+
+RTL under `hardware/rtl/` follows `plan.md` §10. Weight export target: `models/exported/*.mem`. PC↔board framing: `config/protocol.yaml` (24-byte lab protocol).

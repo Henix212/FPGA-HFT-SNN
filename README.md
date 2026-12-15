@@ -2,7 +2,9 @@
 
 Autonomous FPGA trading engine (SNN) — lab target: **Basys 3** + UART.
 
-Spec: [plan.md](./plan.md) · layout: [docs/STRUCTURE.md](./docs/STRUCTURE.md)
+Spec: [plan.md](./plan.md) · layout: [docs/STRUCTURE.md](./docs/STRUCTURE.md) · capture: [docs/CAPTURE_LOB_TRADES.md](./docs/CAPTURE_LOB_TRADES.md)
+
+Agent skills (perf + robustesse): `.cursor/skills/`
 
 **PC stack:** Python (`uv`) for research / SNN training · **Rust** for exchange simulator, matching engine, and UART/UDP link to the board.
 

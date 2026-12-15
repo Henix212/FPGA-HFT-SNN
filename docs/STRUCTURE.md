@@ -52,5 +52,13 @@ Target board: Digilent Basys 3 (`xc7a35tcpg236-1`) — UART bring-up (no Etherne
 ### Capture data (prérequis)
 See `docs/CAPTURE_LOB_TRADES.md` — session jointe Binance depth + trades **avant** LOB replay / SNN.
 
+### Cursor skills (dev)
+Under `.cursor/skills/`:
+- `fpga-hft-workflow` — ordre de build, capture-first
+- `rust-hft-perf` — hot path rapide
+- `rust-hft-robust` — invariants + tests
+- `lab-protocol-24b` — paquets 24 B
+- `git-no-coauthor` — commits sans Co-authored-by
+
 ### Roadmap phases
 See `plan.md` §10 (Phase 1 → 10).

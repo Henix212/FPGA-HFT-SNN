@@ -36,7 +36,7 @@ Once configured and enabled, the FPGA operates as an autonomous algorithmic trad
 4. **Extracting** microstructure features (e.g., Order Book Imbalance, Order Flow Imbalance, spread, micro-price dynamics) alongside internal inventory and order states.
 5. **Encoding** continuous and discrete market updates into asynchronous binary spike trains.
 6. **Executing** real-time inference through a quantized, fixed-point Spiking Neural Network (SNN) policy engine.
-7. **Selecting** discrete trading actions (`HOLD`, `BUY`, `SELL`, `CANCEL`, `MODIFY`).
+7. **Selecting** discrete **market-making** actions (`HOLD`, `QUOTE_BID`, `QUOTE_ASK`, `QUOTE_BOTH`, `CANCEL_BID`, `CANCEL_ASK`, `CANCEL_ALL`; later `SKEW_LONG` / `SKEW_SHORT`) to capture **spread** PnL (maker), not directional mid bets.
 8. **Enforcing** mandatory, independent hardware-level pre-trade risk controls and emergency kill-switch overrides.
 9. **Generating** and framing outgoing binary order messages.
 10. **Transmitting** orders over the physical interface while synchronously updating internal position and pending-order registers.
@@ -157,8 +157,9 @@ All features are computed in fixed-point integer arithmetic without division whe
 
 * **Raw Data vs. Normalized Neural Inputs:** Raw quantities (e.g., prices in $10^{-2}$ USD, volumes in satoshis or shares) exhibit wide dynamic ranges. Before spike encoding, features are clipped to symmetric bounds $[-F_{\max}, +F_{\max}]$ and bit-shifted into standardized fixed-point `Q1.15` or `Q4.12` signed representations matching the Python training normalization bounds.
 
-#### Stage 4 – SNN Decision Engine
-Rather than outputting a passive price forecast, the SNN implements a **direct state-to-action policy** $\pi_\theta(s_t, q_t) \rightarrow a_t$. By receiving both microstructure features ($s_t$) and current inventory ($q_t$), the spiking neurons naturally learn inventory skewing: when $q_t \gg 0$ (heavily long), inhibitory or bias currents suppress the `BUY` output neuron and lower the firing threshold of the `SELL` output neuron, emulating optimal market-making inventory control (Avellaneda & Stoikov, 2008).
+#### Stage 4 – SNN Decision Engine (Market Making)
+Rather than outputting a passive price forecast, the SNN implements a **direct state-to-action market-making policy** $\pi_\theta(s_t, q_t) \rightarrow a_t$ whose economic objective is **spread capture** (maker fills) minus adverse selection and inventory penalty. By receiving both microstructure features ($s_t$) and current inventory / open-order state ($q_t$, `has_open_bid`, `has_open_ask`), the network learns when to **quote**, **cancel**, or **hold**. When $q_t \gg 0$ (heavily long), it should prefer `CANCEL_BID` / `QUOTE_ASK` (and later `SKEW_SHORT`) over adding bid liquidity — inventory control in the spirit of Avellaneda & Stoikov (2008).  
+`# TODO: map_action_to_order_intents(...)` · `# TODO: apply_skew_offsets(...) // SKEW_* later`
 
 #### Stage 5 – Hardware Risk Management
 A hardwired, non-bypassable finite state machine and combinatorial rule engine sits between the SNN Action Decoder and the Order Generator. Even if the SNN suffers adversarial input noise, quantization artifacts, or runaway spiking, the Risk Controller enforces absolute invariants:
@@ -170,7 +171,8 @@ A hardwired, non-bypassable finite state machine and combinatorial rule engine s
 * Physical hardware `KILL_SWITCH` (mapped to an onboard slide switch/GPIO pin) and software `TRADING_ENABLE` register.
 
 #### Stage 6 – Order Generation and TX
-Valid actions trigger the Order Manager to assign a monotonically increasing 32-bit `Order_ID`, determine limit price (e.g., joining Best Bid/Ask for passive maker execution or crossing the spread for aggressive taker execution based on signal urgency), serialize the binary packet, compute an XOR/CRC checksum, and stream bytes to the TX MAC/UART interface.
+Valid MM actions trigger the Order Manager to assign a monotonically increasing 32-bit `Order_ID`, set limit price by **joining Best Bid/Ask** (maker; optional 1-tick improve — see `config/protocol.yaml`), emit cancel-by-side or cancel-all as required, serialize the binary packet, compute an XOR/CRC checksum, and stream bytes to the TX MAC/UART interface. V1 does **not** use IOC/taker crossing as the primary PnL path.  
+`# TODO: resolve_quote_price(side, best_bid, best_ask, improve_ticks)` · `# TODO: encode_order_packet(...)`
 
 ---
 
@@ -244,10 +246,11 @@ Each normalized signed feature $x_m[n]$ (e.g., $\text{OBI}_t$, $\text{OFI}_t$, $
 2. **Dual-Rail Threshold Channels (10 bits):**
    * `SPK_OBI_POS` / `SPK_OBI_NEG`: Fires if $\text{OBI}_t > +\theta_{\text{obi}}$ or $\text{OBI}_t < -\theta_{\text{obi}}$.
    * `SPK_OFI_STRONG_POS` / `SPK_OFI_STRONG_NEG`: Fires when cumulative $\text{OFI}_t$ exceeds high-conviction threshold.
-   * `SPK_SPREAD_TIGHT`: Fires when $S_t \le S_{\text{target}}$ (favorable execution cost).
+   * `SPK_SPREAD_TIGHT` / normal / wide: **relative** bins vs rolling/session median spread (do **not** use a raw absolute tick ceiling that stays always-on when spread ≡ 1 tick). `# TODO: encode_spread_bins(...)`
    * `SPK_VOLATILITY_HIGH`: Fires when $\hat{\sigma}_t > \theta_{\sigma}$ (adverse selection warning).
-   * `SPK_INV_LONG_WARN` / `SPK_INV_SHORT_WARN`: Fires when $|q_t| > 0.5 Q_{\max}$.
+   * `SPK_INV_LONG_WARN` / `SPK_INV_SHORT_WARN`: Fires when $|q_t| > 0.5 Q_{\max}$ (**inventory_enabled: true**).
    * `SPK_INV_MAX_LONG` / `SPK_INV_MAX_SHORT`: Fires when $|q_t| \ge 0.85 Q_{\max}$.
+   * Open-order flags (via dual-rail / dedicated bits as packed in the 16-ch map): `has_open_bid` / `has_open_ask`. `# TODO: encode_open_order_spikes(...)`
 
 *Practical Example:* When a large market buy order sweeps the Best Ask, the parser emits `TRADE (BUY)`. In a single clock cycle:
 * `SPK_TRADE_BUY` fires (`1`).
@@ -258,22 +261,25 @@ Each normalized signed feature $x_m[n]$ (e.g., $\text{OBI}_t$, $\text{OFI}_t$, $
 ### 3.4 Proposed Reference SNN Architecture
 *Note: The following layer dimensions represent a validated reference baseline sized to fit comfortably within entry-to-mid-range academic FPGAs (e.g., Xilinx Artix-7 35T/100T or Intel Cyclone V) while meeting single-digit cycle latency targets. Dimensions are parameterized in SystemVerilog (`localparam`) and can be scaled.*
 
-* **Topology:** Fully Connected Feedforward + Lateral Inhibition (`16 -> 32 -> 16 -> 5`)
-  * **Input Layer ($N_{\text{in}} = 16$):** 16 binary spike channels from the Hybrid Spike Encoder (10 market microstructure channels + 6 internal inventory/order-state channels).
+* **Topology:** Fully Connected Feedforward + Lateral Inhibition (`16 -> 32 -> 16 -> 7`)
+  * **Input Layer ($N_{\text{in}} = 16$):** 16 binary spike channels from the Hybrid Spike Encoder (market microstructure + inventory + open-order state).
   * **Hidden Layer 1 ($N_{h1} = 32$ LIF Neurons):** Fast time constant ($\beta_1 = 0.75$, $k_1 = 2$) to detect immediate sub-millisecond order-flow bursts and micro-price imbalances.
-  * **Hidden Layer 2 ($N_{h2} = 16$ LIF Neurons):** Slower time constant ($\beta_2 = 0.9375$, $k_2 = 4$) acting as a temporal context integrator that tracks persistent directional pressure and inventory drift across consecutive ticks.
-  * **Output Layer ($N_{\text{out}} = 5$ Action Neurons):**
-    * `Neuron 0`: `HOLD` (No action)
-    * `Neuron 1`: `BUY` (Place/cross bid order)
-    * `Neuron 2`: `SELL` (Place/cross ask order)
-    * `Neuron 3`: `CANCEL` (Cancel resting active orders)
-    * `Neuron 4`: `MODIFY` (Re-peg resting order to new Best Bid/Ask)
+  * **Hidden Layer 2 ($N_{h2} = 16$ LIF Neurons):** Slower time constant ($\beta_2 = 0.9375$, $k_2 = 4$) acting as a temporal context integrator that tracks persistent pressure and inventory drift across consecutive ticks.
+  * **Output Layer ($N_{\text{out}} = 7$ Action Neurons) — MM V1:**
+    * `Neuron 0`: `HOLD` — leave resting quotes unchanged
+    * `Neuron 1`: `QUOTE_BID` — post/keep limit buy at best bid (maker)
+    * `Neuron 2`: `QUOTE_ASK` — post/keep limit sell at best ask (maker)
+    * `Neuron 3`: `QUOTE_BOTH` — quote both sides
+    * `Neuron 4`: `CANCEL_BID` — cancel resting bid
+    * `Neuron 5`: `CANCEL_ASK` — cancel resting ask
+    * `Neuron 6`: `CANCEL_ALL` — cancel all resting
+    * *Reserved later:* `SKEW_LONG` / `SKEW_SHORT` (inventory price skew; bump $N_{\text{out}}$ + retrain)
 
 ### 3.5 Trading Policy and Output Interpretation
 To prevent erratic order spamming ("chattering") when multiple output neurons approach threshold simultaneously:
-1. **Winner-Takes-All (WTA) Arbitration:** If multiple action neurons spike on the same cycle, the neuron with the largest membrane potential excess $(V_i[n] - V_{\text{th}, i})$ wins. Priority tie-breaking favors safety (`CANCEL` > `HOLD` > `SELL`/`BUY` > `MODIFY`).
-2. **Confidence Margin:** An active trading spike (`BUY`/`SELL`/`MODIFY`) is only accepted if $V_{\text{winner}}[n] - V_{\text{runner\_up}}[n] \ge \Delta V_{\text{margin}}$.
-3. **Minimum Action Refractory Cooldown ($T_{\text{cooldown}}$):** After executing a `BUY`, `SELL`, or `MODIFY` action, a hardware cooldown timer blocks identical order actions for $N_{\text{cool}}$ clock cycles (or until the next LOB state change), ensuring stability and compliance with exchange message rate limits.
+1. **Winner-Takes-All (WTA) Arbitration:** If multiple action neurons spike on the same cycle, the neuron with the largest membrane potential excess $(V_i[n] - V_{\text{th}, i})$ wins. Priority tie-breaking favors safety (`CANCEL_ALL` > `CANCEL_BID`/`CANCEL_ASK` > `HOLD` > `QUOTE_BID`/`QUOTE_ASK` > `QUOTE_BOTH`).
+2. **Confidence Margin:** An active quote/cancel spike is only accepted if $V_{\text{winner}}[n] - V_{\text{runner\_up}}[n] \ge \Delta V_{\text{margin}}$.
+3. **Minimum Action Refractory Cooldown ($T_{\text{cooldown}}$):** After executing a `QUOTE_*` or `CANCEL_*` action, a hardware cooldown timer blocks identical actions for $N_{\text{cool}}$ clock cycles (or until the next LOB state change), ensuring stability and exchange rate-limit compliance.
 
 ### 3.6 SNN Training Methodology
 Because the spike function $\Theta(V - V_{\text{th}})$ has a derivative of zero almost everywhere and $\infty$ at $V = V_{\text{th}}$, standard backpropagation fails.
@@ -284,7 +290,8 @@ Because the spike function $\Theta(V - V_{\text{th}})$ has a derivative of zero 
    This enables end-to-end Backpropagation Through Time (BPTT) on unrolled tick sequences.
 
 2. **Two-Stage Training Strategy (Recommended Practical Workflow):**
-   * **Stage A – Supervised Imitation / Policy Distillation:** Generate optimal oracle action labels (`BUY`, `SELL`, `CANCEL`, `HOLD`) on historical L2 data using a look-ahead microstructure profitability solver (incorporating spread crossing cost, maker rebates/fees, and inventory penalty $-\lambda q_t^2$). Train the SNN via weighted Cross-Entropy loss on output membrane potentials/spike counts.
+   * **Stage A – Supervised Imitation / Policy Distillation (MM):** Generate oracle labels among MM actions (`HOLD`, `QUOTE_*`, `CANCEL_*`) on historical L2 using a look-ahead **maker** profitability solver: expected spread capture + rebates − adverse mid move after fill − inventory penalty $-\lambda q_t^2$ − message penalty. Do **not** label pure mid-direction BUY/SELL. Train via weighted Cross-Entropy on output membranes/spike counts.  
+     `# TODO: build_mm_oracle_labels(...)` · `# TODO: simulate_maker_fill(...)` · `# TODO: score_mm_action(...)`
    * **Stage B – Hardware-Aware Fine-Tuning & RL Validation:** Quantize weights (`Q4.12`), clamp decay factors to $1 - 2^{-k}$, and fine-tune using **Proximal Policy Optimization (PPO)** or **Evolutionary Strategies (CMA-ES)** directly inside the C++/Python matching engine simulator using a risk-adjusted reward function:
      $$R_t = \Delta \text{PnL}_{\text{realized}, t} + \Delta \text{PnL}_{\text{unrealized}, t} - c_{\text{fee}} |\Delta q_t| - \lambda_{\text{inv}} q_t^2 - \lambda_{\text{churn}} \mathbb{I}(\text{cancel}_t)$$
    * **Why Prediction Accuracy $\ne$ Trading Profitability:** A classifier with 65% mid-price direction accuracy can still lose money consistently if its profitable predictions occur when the spread is wide (unprofitable to cross) while its errors occur during adverse-selection sweeps. Evaluating policies inside an execution simulator with queue priority and fees is mandatory.
@@ -397,7 +404,7 @@ class HardwareAlignedTradingSNN(nn.Module):
     - Power-of-two compatible beta decay constants (beta = 1 - 2^-k)
     - Hard reset mechanism (reset_mechanism='zero')
     """
-    def __init__(self, num_inputs: int = 16, hidden1: int = 32, hidden2: int = 16, num_actions: int = 5):
+    def __init__(self, num_inputs: int = 16, hidden1: int = 32, hidden2: int = 16, num_actions: int = 7):  # MM V1; +2 later for SKEW_*
         super().__init__()
         spike_grad = surrogate.atan(alpha=2.0)
 
@@ -528,7 +535,7 @@ When mapping the SNN onto FPGA silicon, two primary scheduling strategies exist:
    * Every neuron in a layer is instantiated physically in parallel (`generate for`).
    * All synaptic accumulations for a layer execute simultaneously in 1–2 clock cycles using spike-gated adder trees.
    * **Latency:** Constant $O(L)$ cycles where $L = 3$ layers ($\approx 4\text{–}6$ clock cycles total).
-   * **Resource Trade-off:** Uses more LUTs/FFs (~2,500–4,500 LUTs for `16->32->16->5`), which easily fits inside even small entry-level FPGAs while achieving deterministic nanosecond-scale inference.
+   * **Resource Trade-off:** Uses more LUTs/FFs (~2,500–4,500 LUTs for `16->32->16->7` MM V1), which easily fits inside even small entry-level FPGAs while achieving deterministic nanosecond-scale inference.
 2. **Time-Multiplexed Execution:**
    * Reuses a small bank of physical LIF units across multiple clock cycles, reading weights sequentially from BRAM.
    * **Resource Trade-off:** Scales to thousands of neurons on small FPGAs, but increases latency linearly with neuron count ($O(N)$ cycles).
@@ -645,41 +652,51 @@ module synapse_array #(
 endmodule
 ```
 
-### 5.6 Trading Decision Hardware & Action Encoding
-The 5 output spikes (`spk_out[4:0]`) from the SNN core enter `order_manager.sv`, which maps them into a 3-bit canonical action code:
+### 5.6 Trading Decision Hardware & Action Encoding (Market Making V1)
+The 7 output spikes (`spk_out[6:0]`) from the SNN core enter `order_manager.sv`, which maps them into a **4-bit** canonical action code (room for later `SKEW_*`):
 
 | Action Code | Mnemonic | Trigger Condition | Execution Behavior |
 | :--- | :--- | :--- | :--- |
-| `3'b000` | `HOLD` | No active spike, `spk_out[0] == 1`, or cooldown active | Maintain current resting orders and position. |
-| `3'b001` | `BUY` | `spk_out[1] == 1` (and wins WTA margin) | Generate limit/marketable buy order of size $Q_{\text{default}}$. |
-| `3'b010` | `SELL` | `spk_out[2] == 1` (and wins WTA margin) | Generate limit/marketable sell order of size $Q_{\text{default}}$. |
-| `3'b011` | `CANCEL` | `spk_out[3] == 1` (highest active priority) | Cancel all active resting orders immediately. |
-| `3'b100` | `MODIFY` | `spk_out[4] == 1` (and active order exists) | Cancel/Replace resting order to current Best Bid/Ask. |
+| `4'h0` | `HOLD` | No active spike, `spk_out[0]`, or cooldown | Keep resting quotes / inventory unchanged. |
+| `4'h1` | `QUOTE_BID` | `spk_out[1]` wins WTA | Post/keep maker limit buy at best bid (optional 1-tick improve). |
+| `4'h2` | `QUOTE_ASK` | `spk_out[2]` wins WTA | Post/keep maker limit sell at best ask. |
+| `4'h3` | `QUOTE_BOTH` | `spk_out[3]` wins WTA | Quote both sides (≤1 open bid + ≤1 open ask). |
+| `4'h4` | `CANCEL_BID` | `spk_out[4]` wins WTA | Cancel resting bid only. |
+| `4'h5` | `CANCEL_ASK` | `spk_out[5]` wins WTA | Cancel resting ask only. |
+| `4'h6` | `CANCEL_ALL` | `spk_out[6]` wins WTA (safety priority) | Cancel all resting quotes. |
+| `4'h7`/`4'h8` | `SKEW_*` | *reserved* | Inventory price skew — not in V1 train set. |
+
+`# TODO: map_action_to_order_intents(...)` in `order_manager.sv`
 
 ### 5.7 Independent Hardware Risk Controller (`risk_controller.sv`)
 
 ```systemverilog
 `timescale 1ns / 1ps
 
+// Market-making risk gate — action_code per config/protocol.yaml (QUOTE_*/CANCEL_*/HOLD).
+// TODO: risk_approve_mm_action(action_code, inventory, open_bid, open_ask, rate_state)
+// TODO: inventory_allows_quote(side, inventory, max_inventory, block_fraction)
 module risk_controller #(
     parameter int QTY_WIDTH      = 16,
     parameter int PRICE_WIDTH    = 32,
     parameter logic signed [QTY_WIDTH-1:0] MAX_INVENTORY = 16'sd100,
     parameter logic [QTY_WIDTH-1:0]        MAX_ORDER_QTY = 16'd10,
-    parameter int MAX_OPEN_ORDERS = 4,
-    parameter int RATE_LIMIT_MAX  = 20,      // Max orders per window
+    parameter int MAX_OPEN_ORDERS = 2,       // MM V1: 1 bid + 1 ask
+    parameter int RATE_LIMIT_MAX  = 20,      // Max quote posts per window
     parameter int RATE_WINDOW_CYC = 100_000  // Window duration in clock cycles (1ms @ 100MHz)
 )(
     input  logic                          clk,
     input  logic                          rst_n,
-    input  logic                          hw_kill_switch,   // Physical switch (1 = HALT)
+    input  logic                          hw_kill_switch,   // Physical switch (1 = HALT → treat as CANCEL_ALL upstream)
     input  logic                          sw_trading_enable,// Control register (1 = RUN)
 
-    // Proposed action from SNN Decision Engine
+    // Proposed action from SNN Decision Engine (4-bit MM codes)
     input  logic                          action_valid,
-    input  logic [2:0]                    action_code,      // 001=BUY, 010=SELL, 011=CANCEL
+    input  logic [3:0]                    action_code,      // 0=HOLD .. 6=CANCEL_ALL (see §5.6)
     input  logic [QTY_WIDTH-1:0]          proposed_qty,
     input  logic [PRICE_WIDTH-1:0]        proposed_price,
+    input  logic                          has_open_bid,
+    input  logic                          has_open_ask,
 
     // Real-time state from Inventory Tracker
     input  logic signed [QTY_WIDTH-1:0]   current_inventory,
@@ -687,7 +704,7 @@ module risk_controller #(
 
     // Validated output to Order TX Framer
     output logic                          approved_valid,
-    output logic [2:0]                    approved_action,
+    output logic [3:0]                    approved_action,
     output logic [QTY_WIDTH-1:0]          approved_qty,
     output logic [PRICE_WIDTH-1:0]        approved_price,
     output logic [3:0]                    reject_reason_flags
@@ -699,8 +716,13 @@ module risk_controller #(
     logic        inv_limit_ok;
     logic        qty_limit_ok;
     logic        open_ord_ok;
+    logic        is_cancel;
+    logic        is_quote;
 
-    // Sliding window rate limiter
+    assign is_cancel = (action_code == 4'h4) || (action_code == 4'h5) || (action_code == 4'h6);
+    assign is_quote  = (action_code == 4'h1) || (action_code == 4'h2) || (action_code == 4'h3);
+
+    // Sliding window rate limiter (quotes only; cancels bypass)
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             window_timer     <= 32'd0;
@@ -711,7 +733,7 @@ module risk_controller #(
                 orders_in_window <= 8'd0;
             end else begin
                 window_timer <= window_timer + 32'd1;
-                if (approved_valid && (approved_action == 3'b001 || approved_action == 3'b010))
+                if (approved_valid && is_quote)
                     orders_in_window <= orders_in_window + 8'd1;
             end
         end
@@ -719,16 +741,18 @@ module risk_controller #(
 
     // Combinatorial safety checks (Zero added pipeline latency)
     always_comb begin
-        rate_limit_ok = (orders_in_window < RATE_LIMIT_MAX[7:0]);
-        qty_limit_ok  = (proposed_qty > 0) && (proposed_qty <= MAX_ORDER_QTY);
-        open_ord_ok   = (open_order_count < MAX_OPEN_ORDERS[3:0]);
+        rate_limit_ok = is_cancel || (orders_in_window < RATE_LIMIT_MAX[7:0]);
+        qty_limit_ok  = is_cancel || ((proposed_qty > 0) && (proposed_qty <= MAX_ORDER_QTY));
+        open_ord_ok   = is_cancel || (open_order_count < MAX_OPEN_ORDERS[3:0]);
 
-        if (action_code == 3'b001) // BUY
+        // Inventory: block adding to the overloaded side; cancels always OK
+        // TODO: inventory_allows_quote — refine with block_fraction from risk.yaml
+        if (action_code == 4'h1 || action_code == 4'h3) // QUOTE_BID / BOTH implies bid
             inv_limit_ok = ((current_inventory + $signed({1'b0, proposed_qty})) <= MAX_INVENTORY);
-        else if (action_code == 3'b010) // SELL
+        else if (action_code == 4'h2) // QUOTE_ASK
             inv_limit_ok = ((current_inventory - $signed({1'b0, proposed_qty})) >= -MAX_INVENTORY);
         else
-            inv_limit_ok = 1'b1; // CANCEL always permitted even at max inventory
+            inv_limit_ok = 1'b1;
 
         reject_reason_flags = {~rate_limit_ok, ~open_ord_ok, ~qty_limit_ok, ~inv_limit_ok};
     end
@@ -737,17 +761,18 @@ module risk_controller #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             approved_valid  <= 1'b0;
-            approved_action <= 3'b000;
+            approved_action <= 4'h0;
             approved_qty    <= '0;
             approved_price  <= '0;
         end else if (hw_kill_switch || !sw_trading_enable) begin
+            // Prefer forcing CANCEL_ALL at order_manager when kill asserts
             approved_valid  <= 1'b0;
-            approved_action <= 3'b000;
-        end else if (action_valid && (action_code != 3'b000)) begin
-            if (action_code == 3'b011) begin
-                // CANCEL bypasses position/rate limits to allow risk reduction
+            approved_action <= 4'h0;
+        end else if (action_valid && (action_code != 4'h0)) begin
+            if (is_cancel) begin
+                // CANCEL_* bypasses position/rate limits to allow risk reduction
                 approved_valid  <= 1'b1;
-                approved_action <= 3'b011;
+                approved_action <= action_code;
                 approved_qty    <= '0;
                 approved_price  <= '0;
             end else if (rate_limit_ok && qty_limit_ok && open_ord_ok && inv_limit_ok) begin
@@ -757,7 +782,7 @@ module risk_controller #(
                 approved_price  <= proposed_price;
             end else begin
                 approved_valid  <= 1'b0;
-                approved_action <= 3'b000;
+                approved_action <= 4'h0;
             end
         end else begin
             approved_valid <= 1'b0;
@@ -782,7 +807,7 @@ Real exchanges utilize protocols such as **Nasdaq OUCH 5.0** (compact fixed-offs
 
 **Outgoing Trading Order Packet (FPGA $\rightarrow$ PC, 24 Bytes):**
 * `Bytes [0:1]`: Magic Header (`0x4F52` = `"OR"`)
-* `Byte  [2]`: Action Code (`0x01`=BUY, `0x02`=SELL, `0x03`=CANCEL, `0x04`=MODIFY)
+* `Byte  [2]`: Action Code MM V1 (`0x00`=HOLD, `0x01`=QUOTE_BID, `0x02`=QUOTE_ASK, `0x03`=QUOTE_BOTH, `0x04`=CANCEL_BID, `0x05`=CANCEL_ASK, `0x06`=CANCEL_ALL; `0x07`/`0x08`=SKEW_* reserved)
 * `Byte  [3]`: Order Type (`0x01`=Limit, `0x02`=IOC/Marketable)
 * `Bytes [4:7]`: FPGA Monotonic Order ID (`uint32`)
 * `Bytes [8:11]`: Limit Price (`uint32`)
@@ -802,29 +827,9 @@ All debugging interfaces tap read-only copies of internal registers so they add 
 
 ## 6. PC–FPGA Communication and Exchange Simulator
 
-The PC side has **two complementary tracks**:
-
-| Track | Role | Stack |
-| :--- | :--- | :--- |
-| **A – Policy evaluation** | Event-driven backtest / paper of the SNN (or baseline) policy with fees, fills, risk, PnL metrics | **[barter-rs](https://github.com/barter-rs/barter-rs)** (`barter`, `barter-data`, `barter-execution`) |
-| **B – Lab FPGA loop** | Bit-exact 24 B MD/OR/EXEC over UART (Basys 3), queue-aware matching, HIL | Rust `matching_engine` + `exchange_simulator` (lab protocol) |
-
-Track A answers “does the policy make money under realistic costs?”. Track B answers “does the FPGA stay bit-aligned and closed-loop with the board?”. They must not be conflated: barter-rs does **not** replace the UART lab protocol or RTL verification.
-
-### 6.0 Policy Evaluation with barter-rs (Track A)
-
-After Stage A (or later) checkpoints exist:
-
-1. Wrap the trained policy as a barter `AlgoStrategy` (actions `HOLD`/`BUY`/`SELL`/`CANCEL`/`MODIFY` mapped to cancel/open intents).
-2. Mirror lab risk limits via a barter `RiskManager` aligned with `config/risk.yaml` (inventory caps, rate limits, kill semantics where applicable).
-3. Feed historical market events from project captures (processed ticks / replay) or `barter-data` streams; use mock execution for offline backtests.
-4. Export summaries (PnL, Sharpe/Sortino, drawdown, fill stats) under `results/backtests/`.
-
-Integration lives under `software/crates/barter_eval/` (workspace member): thin adapters only—do not fork barter into the FPGA path.
-
-### 6.1 Lab Exchange & Matching Engine Simulator (Track B)
-The PC hosts a multi-threaded lab simulator (`software/exchange_simulator/`, Rust preferred over the historical C++ sketch) comprising three decoupled components:
-1. **Market Replay Feeder:** Reads binary-encoded historical L2/L3 ticks and transmits UART frames (Basys 3) or UDP datagrams at configurable replay rates (from 100 msg/s for visual inspection up to stress rates for throughput testing).
+### 6.1 C++ Exchange & Matching Engine Simulator
+The PC hosts a multi-threaded C++17 simulator (`software/exchange_simulator/`) comprising three decoupled components:
+1. **Market Replay Feeder:** Reads binary-encoded historical L2/L3 ticks and transmits UDP datagrams (or UART frames) to the FPGA at configurable replay rates (from 100 msg/s for visual inspection up to >500,000 msg/s for throughput stress testing).
 2. **Simulated Matching Engine:** Maintains the live reference order book. When an order packet arrives from the FPGA:
    * *Aggressive Orders (Buy Price $\ge$ Best Ask or Sell Price $\le$ Best Bid):* Filled immediately against available book liquidity, modeling partial fills and multi-level slippage if order size exceeds Top-of-Book volume.
    * *Passive Limit Orders (Buy Price $<$ Best Ask or Sell Price $>$ Best Bid):* Inserted into a simulated FIFO queue at that price level. Subsequent historical trades at or through that price decrement the queue ahead of the FPGA's order before generating a fill.
@@ -897,7 +902,7 @@ A multi-tier verification methodology ensures bit-exact equivalence between the 
 3. **Tier 3 – Full-Pipeline Verilator Co-Simulation:** Replays the entire 100,000-tick golden vector file through the compiled RTL and asserts `100.0%` bit-exact match on SNN spikes and action codes.
 4. **Tier 4 – Corner-Case & Adversarial Fault Injection:**
    * *Market Edge Cases:* Zero volume on Best Bid/Ask (division-by-zero protection in OBI), crossed/locked book ($P_b \ge P_a$), sudden 100-tick price gap, corrupted packet checksum (`bad_crc` dropped silently without state corruption).
-   * *Neural & Risk Edge Cases:* Simultaneous firing of all 5 output neurons (WTA resolution test), reaching $+Q_{\max}$ and $-Q_{\max}$ (verifying `BUY` is blocked while `SELL` and `CANCEL` remain permitted), triggering `RATE_LIMIT_MAX`, and asserting `hw_kill_switch` mid-packet transmission.
+   * *Neural & Risk Edge Cases:* Simultaneous firing of all 7 MM output neurons (WTA resolution test), reaching $+Q_{\max}$ and $-Q_{\max}$ (verifying `QUOTE_BID` blocked while `QUOTE_ASK` / `CANCEL_*` remain permitted), triggering `RATE_LIMIT_MAX` on quotes, and asserting `hw_kill_switch` → `CANCEL_ALL` mid-packet transmission.
 5. **Tier 5 – Hardware-in-the-Loop (HIL) Verification:** Running the physical FPGA connected to the C++ Exchange Simulator while capturing internal cycle timestamps via Vivado ILA to confirm deterministic cycle counts under sustained packet bursts.
 
 ---
@@ -912,7 +917,6 @@ Reported directly from Vivado/Quartus utilization and timing reports:
 * **Power Efficiency:** Estimated dynamic + static on-chip power (mW) and energy per processed market tick ($\text{nJ/tick} = P_{\text{dynamic}} \times L_{\text{internal}}$).
 
 ### 9.2 Quantitative Trading Metrics (Simulated Replay)
-Primary offline vehicle: **barter-rs** backtests (`docs/BARTER_EVAL.md`). Lab UART HIL remains the hardware closed-loop check (§6.1).  
 Evaluated strictly out-of-sample with realistic transaction fees, latency penalties, and queue modeling:
 * **Profitability:** Gross PnL, Net PnL (after fees/rebates), and Profit Factor ($\sum \text{Gross Wins} / |\sum \text{Gross Losses}|$).
 * **Risk-Adjusted Return:** Annualized/intraday Sharpe Ratio, Sortino Ratio, and Maximum Intraday Drawdown (MDD).
@@ -925,13 +929,12 @@ Evaluated strictly out-of-sample with realistic transaction fees, latency penalt
 
 | Phase | Title | Objectives & Implementation | Deliverables & Verification Criteria |
 | :--- | :--- | :--- | :--- |
-| **1** | **PC Market Replay & Matching Engine** | Rust LOB + capture/process; lab matching engine + UART exchange sim (Track B). Optionally scaffold `barter_eval` adapters (Track A). | Replay L2 over UART/UDP with EXEC reports; session validate clean. |
-| **2** | **SNN Software Model & Quantization** | Train `16->32->16->5` LIF SNN in `snnTorch`; quantize weights to `Q4.12` `.mem` files. | Checkpoint beats baselines; **barter-rs** (or equivalent) PnL backtest on held-out session; exported `.mem` files. |
-| **2b** | **barter-rs Policy Evaluation** | `AlgoStrategy` + `RiskManager` wrapping SNN (or oracle baseline); historical feed from project ticks; mock execution. | Reproducible `results/backtests/` report (net PnL, Sharpe, MDD, fill stats) on ≥1 clean multi-hour session. |
+| **1** | **PC Market Replay & Matching Engine** | Build Python LOB reconstructor and C++ exchange simulator with fee/slippage accounting. | Working C++ simulator capable of replaying L2 data over UDP/UART and logging PnL. |
+| **2** | **SNN Software Model & Quantization (MM)** | Train `16->32->16->7` LIF SNN on **MM oracle labels** (spread PnL); quantize to `Q4.12` `.mem`. | Outperforms quote-always / hold-always baselines on maker PnL (fees + queue); `# TODO: build_mm_oracle_labels`. |
 | **3** | **Single Hardware LIF Neuron** | Implement `lif_neuron.sv` with shift-based leakage and hard reset. | SystemVerilog testbench passing bit-exact comparison against Python single-neuron trace. |
 | **4** | **Multi-Neuron SNN Core** | Build `synapse_array.sv` and `snn_core.sv` loading `.mem` weights. | Full 3-layer RTL SNN matching Python golden spike outputs across 10,000 test ticks. |
 | **5** | **FPGA LOB & Feature Extractor** | Implement `packet_parser.sv`, `lob_tracker.sv`, `feature_extractor.sv`, and `spike_encoder.sv`. | Verified OBI, OFI, spread, and spike generation against Python feature pipeline. |
-| **6** | **Autonomous Decision Engine** | Connect `spike_encoder` $\rightarrow$ `snn_core` $\rightarrow$ `order_manager` (WTA action decoder). | RTL simulation generating valid `BUY`/`SELL`/`CANCEL` codes from raw market packets. |
+| **6** | **Autonomous Decision Engine (MM)** | Connect `spike_encoder` $\rightarrow$ `snn_core` $\rightarrow$ `order_manager` (WTA MM decoder). | RTL sim emitting valid `QUOTE_*` / `CANCEL_*` / `HOLD` codes; maker quotes at best bid/ask. |
 | **7** | **Hardware Risk Controller** | Implement `inventory_tracker.sv`, `risk_controller.sv`, and debounced `kill_switch.sv`. | 100% pass rate on fault-injection tests (inventory cap, rate limit, kill-switch override). |
 | **8** | **Order Generation & TX Link** | Implement `order_tx.sv` and UART/Ethernet UDP loopback with PC simulator. | FPGA successfully transmitting valid 24-byte binary order frames to PC receiver. |
 | **9** | **Closed-Loop HIL Integration** | Connect live C++ Exchange Simulator $\leftrightarrow$ physical FPGA board in closed execution loop. | Continuous autonomous multi-hour replay run with live execution reports and inventory updates. |
@@ -949,17 +952,16 @@ autonomous-fpga-trader/
 ├── software/
 │   ├── data/                      # Raw market data downloaders (Binance Vision / LOBSTER parsers)
 │   ├── market_replay/             # High-precision historical event timestamp scheduler
-│   ├── crates/
-│   │   ├── lob/                   # Rust L2 book
-│   │   ├── barter_eval/           # barter-rs adapters: AlgoStrategy / RiskManager / backtest runners
-│   │   ├── matching_engine/       # Lab price-time matching & queue simulator (UART path)
-│   │   └── …                      # protocol, replay, …
-│   ├── data/                      # binance_capture / validate / process
-│   ├── exchange_simulator/        # UART/UDP session manager ↔ FPGA (lab Track B)
-│   ├── snn/                       # snnTorch LIF, encode, labels, Stage A train
+│   ├── exchange_simulator/        # C++ UDP/UART network server & session manager
+│   ├── matching_engine/           # C++ price-time priority matching & queue position simulator
+│   ├── lob/                       # Reference Python/C++ L2/L3 order book reconstruction
+│   ├── features/                  # Fixed-point-aligned microstructure feature extractors
+│   ├── snn/                       # snnTorch LIF network definitions & surrogate gradient modules
+│   ├── training/                  # Supervised distillation & RL fine-tuning training scripts
+│   ├── backtesting/               # Event-driven Python strategy backtester & fee models
 │   ├── model_export/              # Q4.12 weight quantizer & Verilog .mem generator
-│   ├── communication/             # 24 B lab packet encode/decode helpers
-│   └── visualization/             # Spike rasters, membrane traces, PnL dashboards
+│   ├── communication/             # Python/C++ binary packet serialization & checksum helpers
+│   └── visualization/             # Spike raster plots, membrane traces, and PnL dashboards
 │
 ├── hardware/
 │   ├── rtl/                       # Synthesizable SystemVerilog source modules (.sv)

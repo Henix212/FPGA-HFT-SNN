@@ -64,3 +64,7 @@ results/**/*.csv
 results/**/*.png
 results/**/*.html
 !results/**/.gitkeep
+
+# Local scratch / eval playground (never push)
+_tmp*
+_tmp_*/

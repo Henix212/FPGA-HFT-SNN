@@ -1,9 +1,32 @@
+# Market-making HFT policy (single-venue lab) — PnL from spread capture, not mid direction.
+# Action space V1 (output neurons). SKEW_* reserved for later (do not train yet).
+
 architecture:
   num_inputs: 16
   hidden1: 32
   hidden2: 16
-  num_actions: 5
-  # HOLD=0, BUY=1, SELL=2, CANCEL=3, MODIFY=4
+  num_actions: 7
+  # V1 indices:
+  # 0=HOLD            — ne rien changer
+  # 1=QUOTE_BID       — poster/garder achat au best bid (ou 1 tick dedans)
+  # 2=QUOTE_ASK       — poster/garder vente au best ask
+  # 3=QUOTE_BOTH      — les deux côtés
+  # 4=CANCEL_BID      — annuler ordre bid resting
+  # 5=CANCEL_ASK      — annuler ordre ask resting
+  # 6=CANCEL_ALL      — annuler tous les resting
+  # Reserved (plus tard, bump num_actions + retrain):
+  # 7=SKEW_LONG       — décaler quotes (inventaire long)
+  # 8=SKEW_SHORT      — décaler quotes (inventaire short)
+  action_names:
+    - HOLD
+    - QUOTE_BID
+    - QUOTE_ASK
+    - QUOTE_BOTH
+    - CANCEL_BID
+    - CANCEL_ASK
+    - CANCEL_ALL
+  # TODO: map_action_to_order_intents(action_id, best_bid, best_ask, open_bid, open_ask, inventory)
+  # TODO: apply_skew_offsets(action_id, inventory)  # SKEW_LONG / SKEW_SHORT later
 
 lif:
   beta1: 0.75      # 1 - 2^-2
@@ -23,23 +46,62 @@ quantization:
   v_th_hw: 4096    # 1.0 * 2^12
 
 encoding:
+  # Inventory / open-order state MUST feed the SNN for MM (was often disabled).
+  inventory_enabled: true
+  open_order_flags_enabled: true
+  # Spread: avoid always-on SPK_SPREAD_TIGHT (spread_ticks_max == typical 1-tick spread).
+  # Use relative / percentile bins instead of a raw absolute tick ceiling.
+  spread:
+    mode: relative_bins   # tight | normal | wide
+    # tight if spread <= median_spread * tight_mult (session or rolling)
+    tight_mult: 1.0
+    wide_mult: 2.0
+    # TODO: compute_rolling_median_spread(spreads, window)
+    # TODO: encode_spread_bins(spread, median_spread, tight_mult, wide_mult) -> (tight, normal, wide)
   thresholds:
     obi: 0.3
     ofi: 0.5
-    spread_tight: 0.25
     dmid: 0.2
     inv_warn: 0.5
     inv_max: 0.85
+  # TODO: encode_inventory_spikes(inventory, q_max, inv_warn, inv_max)
+  # TODO: encode_open_order_spikes(has_open_bid, has_open_ask)
 
 wta:
   margin_q412: 512   # 0.125 in Q4.12
   cooldown_cycles: 64
-  priority: [CANCEL, HOLD, SELL, BUY, MODIFY]
+  # Safety-first tie-break for MM: cancel > hold > single-side quote > both
+  priority:
+    - CANCEL_ALL
+    - CANCEL_BID
+    - CANCEL_ASK
+    - HOLD
+    - QUOTE_BID
+    - QUOTE_ASK
+    - QUOTE_BOTH
 
 training:
+  objective: market_making_spread_pnl
+  # Reward terms for oracle / Stage-A labels (maker spread − adverse − inventory).
+  reward:
+    maker_spread_weight: 1.0
+    adverse_selection_weight: 1.0
+    inventory_penalty_lambda: 0.01   # −λ q_t^2
+    message_penalty: 0.001           # post/cancel spam
+    horizon_ticks: 32
+  # TODO: build_mm_oracle_labels(ticks, lob_state, reward_cfg) -> action_ids
+  # TODO: simulate_maker_fill(side, price, queue_pos, trades_ahead) -> fill_event
+  # TODO: score_mm_action(action_id, path_window) -> scalar reward
   batch_size: 64
   lr: 1.0e-3
   epochs_stage_a: 50
   sequence_length: 128
   surrogate: atan
   surrogate_alpha: 2.0
+  train_frac: 0.7
+  val_frac: 0.15
+  test_frac: 0.15
+  # 7 classes V1 — rebalance after labeling; CANCEL_* often rarer than QUOTE_*
+  # TODO: compute_mm_class_weights(label_counts) -> list[float]
+  class_weights: null
+  classes_active: [0, 1, 2, 3, 4, 5, 6]

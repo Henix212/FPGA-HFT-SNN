@@ -22,9 +22,11 @@ io:
   led_map:
     heartbeat: 0
     kill_active: 1
-    long_pos: 2
-    short_pos: 3
-    order_tx: 4
+    long_pos: 2          # inventory > 0
+    short_pos: 3         # inventory < 0
+    open_bid: 4          # has resting QUOTE_BID
+    open_ask: 5          # has resting QUOTE_ASK
+    order_tx: 6
 
 resources:
   target_luts: 20800

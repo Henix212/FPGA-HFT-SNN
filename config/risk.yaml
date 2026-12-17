@@ -1,17 +1,33 @@
+# Hardware / sim risk for market-making HFT (spread PnL, inventory control).
 limits:
   max_inventory: 100
   max_order_qty: 10
-  max_open_orders: 4
+  # MM V1: at most one resting bid + one resting ask (QUOTE_BOTH => 2)
+  max_open_orders: 2
+  max_open_bids: 1
+  max_open_asks: 1
   default_order_qty: 1
 
 rate_limiter:
   max_orders: 20
   window_cycles: 100000   # 1 ms @ 100 MHz
+  # Cancels should remain available under stress (risk reduction)
+  cancel_bypasses_rate_limit: true
 
 notional:
   # |q| * mid <= E_max (ticks * lots); tune per asset
   max_notional_ticks: 1000000
 
+inventory:
+  # Soft skew hints (SKEW_* actions later); hard block still uses max_inventory
+  warn_fraction: 0.5      # |q| > 0.5 Qmax → encode INV_*_WARN spikes
+  block_fraction: 0.85    # |q| >= 0.85 Qmax → block adding to that side
+  # TODO: inventory_allows_quote(side, inventory, max_inventory, block_fraction) -> bool
+  # TODO: force_cancel_on_kill(open_bid, open_ask) -> CANCEL_ALL
+
 kill_switch:
   active_high: true
   debounce_cycles: 1000000  # ~10 ms @ 100 MHz
+  on_assert: CANCEL_ALL     # flatten quotes immediately
+
+# TODO: risk_approve_mm_action(action_code, inventory, open_bid, open_ask, rate_state) -> approved_action

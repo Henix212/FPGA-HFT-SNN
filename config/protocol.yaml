@@ -1,4 +1,5 @@
 # Fixed 24-byte little-endian laboratory protocol
+# Strategy: single-venue market making (maker quotes + cancels). PnL from spread.
 packet_size: 24
 
 market_data:
@@ -15,13 +16,27 @@ market_data:
 
 order:
   magic: 0x4F52   # "OR"
+  # Wire action codes (Byte[2]) — MM V1. Maps from SNN action_names in snn.yaml.
   actions:
-    BUY: 0x01
-    SELL: 0x02
-    CANCEL: 0x03
-    MODIFY: 0x04
+    HOLD: 0x00
+    QUOTE_BID: 0x01      # post/keep limit buy at best bid (maker)
+    QUOTE_ASK: 0x02      # post/keep limit sell at best ask (maker)
+    QUOTE_BOTH: 0x03
+    CANCEL_BID: 0x04
+    CANCEL_ASK: 0x05
+    CANCEL_ALL: 0x06
+    # Reserved later (do not emit until trained):
+    # SKEW_LONG: 0x07
+    # SKEW_SHORT: 0x08
   order_types:
-    LIMIT: 0x01
-    IOC: 0x02
+    LIMIT: 0x01          # primary for MM (maker)
+    IOC: 0x02            # not used for V1 MM quotes
+  # Quote placement relative to top of book
+  quote:
+    join_best: true      # post at best bid/ask
+    improve_ticks: 0     # 0 = join; 1 = one tick inside (optional)
+    # TODO: resolve_quote_price(side, best_bid, best_ask, improve_ticks) -> price_ticks
+    # TODO: encode_order_packet(action, side, price, qty, order_id) -> [u8; 24]
+    # TODO: decode_exec_report(packet) -> fill/ack/reject
 
 checksum: xor_bytes_0_to_22

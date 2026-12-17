@@ -1,45 +1,81 @@
 # FPGA-HFT-SNN
 
-Autonomous FPGA **market-making** engine (SNN) — lab target: **Basys 3** + UART.
+Autonomous FPGA **market-making** engine (SNN) — lab target: Digilent **Basys 3** over UART.
 
 **Goal:** HFT market making on a single venue (Binance spot BTCUSDT lab data): capture **spread** PnL via post / cancel / inventory control — not directional mid prediction.
 
-Spec: [plan.md](./plan.md) · layout: [docs/STRUCTURE.md](./docs/STRUCTURE.md) · actions: [config/snn.yaml](./config/snn.yaml) · wire: [config/protocol.yaml](./config/protocol.yaml)
+| Doc | Content |
+|---|---|
+| [plan.md](./plan.md) | Full architecture and phases |
+| [docs/STRUCTURE.md](./docs/STRUCTURE.md) | Repository map + MM implement order |
+| [docs/CAPTURE_LOB_TRADES.md](./docs/CAPTURE_LOB_TRADES.md) | Binance L2 + trades capture |
+| [docs/SNN_SPIKE_ENCODING.md](./docs/SNN_SPIKE_ENCODING.md) | Spike encoding notes |
+| [docs/SNN_LABELS_AND_TRAINING.md](./docs/SNN_LABELS_AND_TRAINING.md) | Labels + Stage A training |
+| [docs/BARTER_EVAL.md](./docs/BARTER_EVAL.md) | barter-rs policy PnL evaluation |
+| [config/snn.yaml](./config/snn.yaml) | MM actions (7) + reward terms |
+| [config/protocol.yaml](./config/protocol.yaml) | 24-byte lab wire protocol |
 
-**PC stack:** Python (`uv`) for research / SNN training · **Rust** for exchange simulator, matching engine, and UART/UDP link to the board.
+**Stack:** Rust for capture / LOB / (later) lab UART sim · **[barter-rs](https://github.com/barter-rs/barter-rs)** for event-driven policy backtest · Python (`uv`) for SNN research · SystemVerilog on Basys 3.
 
-## Setup (PC)
+---
+
+## Setup
 
 ```bash
 uv sync
 source .venv/bin/activate   # Windows: .\.venv\Scripts\Activate.ps1
+
+rustup default stable
+cargo build --manifest-path software/Cargo.toml
 ```
 
-Rust toolchain (Phase 1 sim / link):
+---
+
+## Data path (Rust)
+
+1. Capture a joint depth + aggTrade session (`software/data/binance_capture`).
+2. Validate (`binance_validate`), then process to `ticks.jsonl` (`binance_process`).
+3. Details and acceptance criteria: `docs/CAPTURE_LOB_TRADES.md`.
+
+Raw and processed payloads are gitignored; only folder placeholders are tracked.
+
+---
+
+## SNN / MM path (Python)
 
 ```bash
-rustup default stable
-# crates live under software/exchange_simulator/ and software/matching_engine/
-cargo build --manifest-path software/exchange_simulator/Cargo.toml
+# Encode ticks → 16-ch spikes (MM map)
+uv run python -c "from software.features.mm_encoding import encode_ticks_jsonl; encode_ticks_jsonl('data/processed/binance/session_large_ticks.jsonl')"
+
+# Next (stubs): MM oracle labels → Stage-A train → Q4.12 .mem
+# software/training/mm_oracle.py
+# software/training/train_stage_a.py
+# software/model_export/quantize.py
 ```
 
-## Monday (Basys3 + Vivado)
+Config: `config/snn.yaml` — model `16→32→16→7` (MM V1).
 
-1. Implement RTL under `hardware/rtl/` (order in `plan.md` §10) — MM actions QUOTE_*/CANCEL_*/HOLD.
-2. Add Basys3 pins in `hardware/constraints/`.
-3. Rebuild **MM oracle labels** + train / export weights → `models/exported/*.mem`.
+1. Implement MM oracle (`build_mm_oracle_labels`, `simulate_maker_fill`, `score_mm_action`).
+2. Train Stage A + export weights → `models/exported/*.mem`.
+3. Fill RTL under `hardware/rtl/` (order in `plan.md` §10).
 4. Rust exchange sim in `software/exchange_simulator/` (UART ↔ board) with maker queue / fills.
-5. # TODO: build_mm_oracle_labels(...)  # see config/snn.yaml training.reward
-6. # TODO: simulate_maker_fill(...)
+
+---
 
 ## Layout
 
 ```
-software/   PC research (Python), MM training, Rust sim / matching / link
+software/   Rust workspace + Python MM/SNN research
 hardware/   SystemVerilog, constraints, synth
 config/     board / SNN (MM actions) / risk / protocol
-models/     checkpoints + .mem
-data/       raw / processed / golden vectors
-results/    backtests + PnR reports
-scripts/    automation
+models/     checkpoints · quantized · exported .mem
+data/       raw / processed / golden (payloads local)
+results/    backtests + hardware reports
+docs/       capture + SNN + structure
 ```
+
+---
+
+## FPGA (Basys 3)
+
+RTL under `hardware/rtl/` follows `plan.md` §10. Weight export target: `models/exported/*.mem`. PC↔board framing: `config/protocol.yaml` (24-byte lab protocol).

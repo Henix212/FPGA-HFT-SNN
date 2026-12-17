@@ -175,7 +175,7 @@ session/events.jsonl
  soft LOB reconstruit (Rust/Python)
         │
         ├─► features OBI / OFI / spread / Δmid
-        ├─► spike encoding (aligné FPGA)
+        ├─► spike encoding (aligné FPGA) — `docs/SNN_SPIKE_ENCODING.md`
         └─► normalisation → paquets 24 B (plan.md §5.8)
                 │
                 ▼
@@ -186,18 +186,22 @@ Les CSV Vision historiques restent hors de ce flux, sauf tests unitaires du déc
 
 ---
 
-## 8. Implémentation (quand tu codes)
-
-Emplacement prévu dans le repo :
+## 8. Implémentation
 
 ```
-software/data/
-  binance_capture/     # recorder WS + snapshot REST
-  binance_validate/    # replay soft book + checks §6
+software/
+  Cargo.toml
+  crates/lob/
+  data/binance_capture/     # recorder WS + snapshot REST
+  data/binance_validate/    # replay soft book + checks §6
 ```
 
-Stack libre : **Rust** (tokio + tungstenite) ou Python (websockets / aiohttp).  
-Peu importe le langage : le **contrat fichiers** (§4) et la **séquence** (§3) font foi.
+```bash
+cd software && cargo build --release -p binance_capture -p binance_validate
+# depuis la racine du repo :
+./software/target/release/binance_capture --root . --duration-secs 900   # smoke 15 min
+./software/target/release/binance_validate data/raw/binance/btcusdt/sessions/session_YYYYMMDD_HHMMSS
+```
 
 Ne commence le LOB replay FPGA / SNN qu’avec au moins **une session smoke validée** (§5–§6).
 

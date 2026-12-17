@@ -1,0 +1,15 @@
+[package]
+name = "lob"
+version.workspace = true
+edition.workspace = true
+description = "In-memory L2 limit order book (integer ticks)"
+
+[dependencies]
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[features]
+default = []
+serde = ["dep:serde"]

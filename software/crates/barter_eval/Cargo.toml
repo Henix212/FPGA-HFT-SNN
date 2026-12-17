@@ -1,0 +1,9 @@
+[package]
+name = "barter_eval"
+version.workspace = true
+edition.workspace = true
+description = "barter-rs adapters for SNN/baseline policy PnL evaluation (Track A)"
+publish = false
+
+[dependencies]
+# barter / barter-data / barter-execution — add when implementing AlgoStrategy (phase 2b)

@@ -3,11 +3,9 @@ architecture:
   hidden1: 32
   hidden2: 16
   num_actions: 5
-  # HOLD=0, BUY=1, SELL=2, CANCEL=3, MODIFY=4
-
 lif:
-  beta1: 0.75      # 1 - 2^-2
-  beta2: 0.9375    # 1 - 2^-4
+  beta1: 0.75
+  beta2: 0.9375
   beta_out: 0.75
   leak_shift1: 2
   leak_shift2: 4
@@ -15,71 +13,73 @@ lif:
   v_th: 1.0
   reset: zero
   refrac_cycles: 2
-
 quantization:
   format: Q4.12
   width: 16
   frac_bits: 12
-  v_th_hw: 4096    # 1.0 * 2^12
-
+  v_th_hw: 4096
 encoding:
   version: 1
-  # Index order is HW/SW contract — see docs/SNN_SPIKE_ENCODING.md
   channels:
-    - SPK_BID_ADD          # 0
-    - SPK_BID_CANCEL       # 1
-    - SPK_ASK_ADD          # 2
-    - SPK_ASK_CANCEL       # 3
-    - SPK_TRADE_BUY        # 4
-    - SPK_TRADE_SELL       # 5
-    - SPK_OBI_POS          # 6
-    - SPK_OBI_NEG          # 7
-    - SPK_OFI_POS          # 8
-    - SPK_OFI_NEG          # 9
-    - SPK_SPREAD_TIGHT     # 10
-    - SPK_DMID_POS         # 11
-    - SPK_DMID_NEG         # 12
-    - SPK_INV_LONG_WARN    # 13  (always 0 in V1)
-    - SPK_INV_SHORT_WARN   # 14  (always 0 in V1)
-    - SPK_INV_EXTREME      # 15  (always 0 in V1)
+  - SPK_BID_ADD
+  - SPK_BID_CANCEL
+  - SPK_ASK_ADD
+  - SPK_ASK_CANCEL
+  - SPK_TRADE_BUY
+  - SPK_TRADE_SELL
+  - SPK_OBI_POS
+  - SPK_OBI_NEG
+  - SPK_OFI_POS
+  - SPK_OFI_NEG
+  - SPK_SPREAD_TIGHT
+  - SPK_DMID_POS
+  - SPK_DMID_NEG
+  - SPK_INV_LONG_WARN
+  - SPK_INV_SHORT_WARN
+  - SPK_INV_EXTREME
   thresholds:
-    obi: 0.7              # raised: 0.3 fired ~84% on thin books
+    obi: 0.7
     ofi: 0.5
     dmid: 0.2
-    spread_ticks_max: 1000000   # 1 price tick; V1 replaces unused spread_tight float
+    spread_ticks_max: 1000000
     inv_warn: 0.5
     inv_max: 0.85
   normalization:
-    # P99 |ofi| / |delta_mid| on session_20261215_102246
-    ofi_scale: 673349000.0
-    dmid_scale: 345000000.0
+    ofi_scale: 825282000.0
+    dmid_scale: 489000000.0
     inventory_enabled: false
-
 labels:
   version: 1
   horizon: 32
   kappa: 1.0
-  # V1 emits only HOLD/BUY/SELL; CANCEL/MODIFY reserved
-  classes_active: [0, 1, 2]
+  classes_active:
+  - 0
+  - 1
+  - 2
   drop_tail: true
-
 wta:
-  margin_q412: 512   # 0.125 in Q4.12
+  margin_q412: 512
   cooldown_cycles: 64
-  priority: [CANCEL, HOLD, SELL, BUY, MODIFY]
-
+  priority:
+  - CANCEL
+  - HOLD
+  - SELL
+  - BUY
+  - MODIFY
 training:
   batch_size: 64
-  lr: 1.0e-3
+  lr: 0.001
   epochs_stage_a: 50
   sequence_length: 128
   surrogate: atan
   surrogate_alpha: 2.0
-  train_frac: 0.70
+  train_frac: 0.7
   val_frac: 0.15
   test_frac: 0.15
-  # CE on temporal mean of output membrane (more stable than last step only)
   loss_pool: mean
-  # Inverse-frequency weights for HOLD/BUY/SELL; unused actions zeroed
-  class_weights: [0.8887, 1.0811, 1.0529, 0.0, 0.0]
-
+  class_weights:
+  - 0.8887
+  - 1.0811
+  - 1.0529
+  - 0.0
+  - 0.0

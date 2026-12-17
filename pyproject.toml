@@ -1,7 +1,7 @@
 [project]
 name = "fpga-hft-snn"
 version = "0.1.0"
-description = "Autonomous FPGA trading system powered by a Spiking Neural Network (Basys3 lab prototype)"
+description = "FPGA market-making HFT (SNN) — spread PnL via quote/cancel/inventory (Basys3 lab)"
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.24",
